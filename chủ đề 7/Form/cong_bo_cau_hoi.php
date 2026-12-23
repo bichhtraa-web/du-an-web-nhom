@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 session_start();
-require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/dung_chung.php';
 
 $quiz = $_SESSION['demo_quiz'] ?? [
     'id'      => 101,
