@@ -1,0 +1,14 @@
+# Cau hinh MySQL rieng cua tung thanh vien
+**/database.local.php
+
+# File moi truong
+.env
+.env.*
+
+# File tam
+*.log
+*.tmp
+
+# Thu muc cau hinh IDE
+.vscode/
+.idea/
