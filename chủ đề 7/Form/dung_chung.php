@@ -81,10 +81,47 @@ function is_valid_date(string $date): bool
     return $dt !== false && $dt->format('Y-m-d') === $date;
 }
 
-function page_start(string $title): void
+/**
+ * @param array{
+ *   full_width?: bool,
+ *   brand_href?: string,
+ *   nav?: array<int, array{label: string, href: string, variant?: string}>,
+ *   auth_user?: ?array{name: string, role: string}
+ * } $opts
+ */
+function page_start(string $title, array $opts = []): void
 {
     $t = e($title);
     $site = e(SITE_NAME);
+    $fullWidth = !empty($opts['full_width']);
+    $brandHref = e((string)($opts['brand_href'] ?? 'loc_bo_cau_hoi.php'));
+    $navItems = $opts['nav'] ?? [
+        ['label' => 'Bộ câu hỏi', 'href' => 'loc_bo_cau_hoi.php'],
+        ['label' => 'Tạo câu hỏi', 'href' => 'tao_cau_hoi.php'],
+        ['label' => 'Lịch sử', 'href' => 'lich_su_lam_bai.php'],
+    ];
+    $authUser = $opts['auth_user'] ?? null;
+
+    $wrapStyle = $fullWidth
+        ? 'max-width:none;width:100%;margin:0;padding:0;'
+        : 'max-width:980px;margin:0 auto;';
+    $bodyPadding = $fullWidth ? '0' : '28px 16px';
+
+    ob_start();
+    foreach ($navItems as $item) {
+        $lbl = e((string)($item['label'] ?? ''));
+        $href = e((string)($item['href'] ?? '#'));
+        $variant = (string)($item['variant'] ?? '');
+        $cls = $variant === 'primary' ? 'nav-cta' : ($variant === 'ghost' ? 'nav-ghost' : '');
+        echo '<a class="' . $cls . '" href="' . $href . '">' . $lbl . '</a>';
+    }
+    if (is_array($authUser) && ($authUser['name'] ?? '') !== '') {
+        $uName = e((string)$authUser['name']);
+        $uRole = e((string)($authUser['role'] ?? ''));
+        echo '<span class="nav-user">' . $uName . ($uRole !== '' ? ' · ' . $uRole : '') . '</span>';
+    }
+    $navHtml = (string)ob_get_clean();
+
     echo <<<HTML
 <!DOCTYPE html>
 <html lang="vi">
@@ -94,14 +131,18 @@ function page_start(string $title): void
     <title>{$t} | {$site}</title>
     <style>
         *, *::before, *::after { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-        body { background: #f4f6f9; margin: 0; padding: 28px 16px; color: #1f2937; }
-        .wrap { max-width: 980px; margin: 0 auto; }
+        body { background: #f4f6f9; margin: 0; padding: {$bodyPadding}; color: #1f2937; overflow-x: hidden; }
+        .wrap { {$wrapStyle} }
         .topbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
         .brand { font-size: 26px; font-weight: 800; color: #1f4e79; letter-spacing: -0.5px; text-decoration: none; }
         .brand span { color: #1971b8; }
-        .nav { display: flex; gap: 10px; flex-wrap: wrap; }
-        .nav a { color: #1f4e79; text-decoration: none; font-size: 14px; font-weight: 600; padding: 7px 12px; border-radius: 6px; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.05); }
+        .nav { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .nav a { color: #1f4e79; text-decoration: none; font-size: 14px; font-weight: 600; padding: 8px 13px; border-radius: 9px; background: #fff; border: 1px solid #e2e8f0; }
         .nav a:hover { background: #e0f2fe; }
+        .nav a.nav-cta { background: #1971b8; color: #fff; border-color: #1971b8; }
+        .nav a.nav-cta:hover { background: #155d96; }
+        .nav a.nav-ghost { background: #f8fafc; color: #334155; }
+        .nav-user { font-size: 13px; font-weight: 600; color: #0f172a; background: #eef2ff; border: 1px solid #c7d2fe; padding: 7px 11px; border-radius: 999px; }
         .card { background: #fff; padding: 24px; border-radius: 12px; box-shadow: 0 4px 18px rgba(0,0,0,.07); margin-bottom: 20px; overflow-x: auto; }
         h1 { margin: 0 0 14px; font-size: 22px; color: #1f4e79; }
         h2 { margin: 0 0 12px; font-size: 18px; color: #1f4e79; }
@@ -118,9 +159,9 @@ function page_start(string $title): void
         .err { color: #dc2626; font-size: 12.5px; margin-top: 4px; }
         .ok { background: #ecfdf5; border: 1px solid #86efac; color: #166534; padding: 12px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
         .warn { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; padding: 12px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
-        .btn { background: #1971b8; color: #fff; border: 0; padding: 10px 18px; border-radius: 6px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-block; font-size: 14px; }
+        .btn { background: #1971b8; color: #fff; border: 0; padding: 10px 18px; border-radius: 8px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-block; font-size: 14px; }
         .btn:hover { background: #155d96; }
-        .btn-sm { padding: 6px 12px; font-size: 13px; }
+        .btn-sm { padding: 7px 13px; font-size: 13px; }
         .btn-secondary { background: #e2e8f0; color: #1f2937; }
         .btn-danger { background: #b91c1c; }
         .q-box { border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px; margin-bottom: 12px; background: #fafafa; }
@@ -146,12 +187,8 @@ function page_start(string $title): void
 <body>
 <div class="wrap">
     <div class="topbar">
-        <a class="brand" href="loc_bo_cau_hoi.php">Think<span>Fast</span></a>
-        <div class="nav">
-            <a href="loc_bo_cau_hoi.php">Bộ câu hỏi</a>
-            <a href="tao_cau_hoi.php">Tạo câu hỏi</a>
-            <a href="lich_su_lam_bai.php">Lịch sử</a>
-        </div>
+        <a class="brand" href="{$brandHref}">Think<span>Fast</span></a>
+        <div class="nav">{$navHtml}</div>
     </div>
 HTML;
 }
