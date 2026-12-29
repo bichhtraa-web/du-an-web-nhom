@@ -1,56 +1,145 @@
 <?php
+declare(strict_types=1);
+
 require_once __DIR__ . '/quan_tri_chung.php';
-$users =& $_SESSION['demo_admin_users'];
-$errors=[];$success='';$form=['name'=>'','email'=>'','role'=>'learner'];$editId=null;
-if ($_SERVER['REQUEST_METHOD']==='GET' && isset($_GET['edit']) && is_string($_GET['edit'])) {
-    $editId=valid_id($_GET['edit']);
-    if($editId!==null && isset($users[$editId])) $form=['name'=>$users[$editId]['name'],'email'=>$users[$editId]['email'],'role'=>$users[$editId]['role']];
-    else $editId=null;
-}
-if ($_SERVER['REQUEST_METHOD']==='POST') {
-    $action=posted_action();$id=valid_id(post_string('id'));
-    if(csrf_or_error($errors)) {
-        if(in_array($action,['create','update'],true)) {
-            $form=['name'=>post_string('name'),'email'=>strtolower(post_string('email')),'role'=>post_string('role')];
-            $password=$_POST['password']??''; $password=is_string($password)?$password:'';
-            $editId=$action==='update'?$id:null;
-            if($action==='update' && ($id===null || !isset($users[$id]))) $errors['general']='Tài khoản không tồn tại.';
-            if($form['name']==='') $errors['name']='Vui lòng nhập họ tên.';
-            elseif(u_len($form['name'])>100) $errors['name']='Họ tên tối đa 100 ký tự.';
-            if($form['email']==='') $errors['email']='Vui lòng nhập email.';
-            elseif(u_len($form['email'])>254 || !filter_var($form['email'],FILTER_VALIDATE_EMAIL)) $errors['email']='Email không đúng định dạng.';
-            else foreach($users as $uid=>$u) if($uid!==$editId && strcasecmp($u['email'],$form['email'])===0){$errors['email']='Email đã tồn tại.';break;}
-            if(!array_key_exists($form['role'],ROLES)) $errors['role']='Vai trò không hợp lệ.';
-            if($action==='create' && strlen($password)<8) $errors['password']='Mật khẩu cần ít nhất 8 ký tự.';
-            elseif($action==='update' && $password!=='' && strlen($password)<8) $errors['password']='Mật khẩu mới cần ít nhất 8 ký tự.';
-            if(!$errors){
-                if($action==='create'){
-                    $newId=next_id($users);
-                    $users[$newId]=['id'=>$newId,'name'=>$form['name'],'email'=>$form['email'],'role'=>$form['role'],'password_hash'=>password_hash($password,PASSWORD_DEFAULT),'active'=>true];
-                    $success='Đã thêm tài khoản mẫu.';
-                } else {
-                    $users[$id]['name']=$form['name'];$users[$id]['email']=$form['email'];$users[$id]['role']=$form['role'];
-                    if($password!=='')$users[$id]['password_hash']=password_hash($password,PASSWORD_DEFAULT);
-                    $success='Đã cập nhật tài khoản mẫu.';
-                }
-                $form=['name'=>'','email'=>'','role'=>'learner'];$editId=null;
-            }
-        } elseif($action==='toggle'){
-            if($id===null || !isset($users[$id]))$errors['general']='Tài khoản không tồn tại.';
-            else {$users[$id]['active']=!$users[$id]['active'];$success='Đã thay đổi trạng thái tài khoản.';}
-        } else $errors['general']='Thao tác không hợp lệ.';
+$admin = require_admin();
+$pdo = admin_pdo();
+
+$tblUsers = admin_find_table($pdo, ['users', 'nguoi_dung', 'tai_khoan']);
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $tblUsers !== null) {
+    if (!verify_csrf()) {
+        admin_flash_set('warn', 'CSRF token không hợp lệ.');
+        header('Location: quan_ly_tai_khoan.php');
+        exit;
     }
+
+    $targetId = (int)($_POST['user_id'] ?? 0);
+    $newRole  = trim((string)($_POST['role'] ?? ''));
+    $newState = trim((string)($_POST['account_status'] ?? 'active'));
+
+    $uCols     = admin_table_columns($pdo, $tblUsers);
+    $idCol     = admin_pick_col($uCols, ['id', 'user_id', 'ma_nguoi_dung']) ?? 'id';
+    $roleCol   = admin_pick_col($uCols, ['role', 'vai_tro']);
+    $statusCol = admin_pick_col($uCols, ['status', 'trang_thai', 'is_active']);
+
+    if ($targetId <= 0) {
+        admin_flash_set('warn', 'Tài khoản không hợp lệ.');
+    } elseif ($targetId === $admin['id'] && ($newRole !== 'admin' || $newState !== 'active')) {
+        admin_flash_set('warn', 'Không thể tự hạ quyền hoặc tự khóa chính tài khoản Quản trị viên đang đăng nhập.');
+    } elseif (!array_key_exists($newRole, ROLES)) {
+        admin_flash_set('warn', 'Vai trò không hợp lệ.');
+    } else {
+        $sets = [];
+        $params = [':id' => $targetId];
+        if ($roleCol !== null) {
+            $sets[] = "`{$roleCol}` = :role";
+            $params[':role'] = $newRole;
+        }
+        if ($statusCol !== null) {
+            $val = $statusCol === 'is_active' ? ($newState === 'active' ? 1 : 0) : $newState;
+            $sets[] = "`{$statusCol}` = :st";
+            $params[':st'] = $val;
+        }
+        if (!empty($sets)) {
+            $sql = "UPDATE `{$tblUsers}` SET " . implode(', ', $sets) . " WHERE `{$idCol}` = :id";
+            $pdo->prepare($sql)->execute($params);
+            admin_flash_set('ok', "Đã cập nhật phân quyền/trạng thái cho tài khoản #{$targetId}.");
+        }
+    }
+    header('Location: quan_ly_tai_khoan.php');
+    exit;
 }
-admin_header('Quản lý tài khoản','quan_ly_tai_khoan.php');
-if(isset($errors['general'])) echo '<div class="alert" role="alert">'.e($errors['general']).'</div>';
-if($success!=='')echo '<div class="alert success">'.e($success).'</div>';
+
+$users = [];
+$hasStatusCol = false;
+if ($tblUsers !== null) {
+    $uCols     = admin_table_columns($pdo, $tblUsers);
+    $idCol     = admin_pick_col($uCols, ['id', 'user_id', 'ma_nguoi_dung']) ?? 'id';
+    $nameCol   = admin_pick_col($uCols, ['name', 'full_name', 'ho_ten', 'username']);
+    $emailCol  = admin_pick_col($uCols, ['email']);
+    $roleCol   = admin_pick_col($uCols, ['role', 'vai_tro']);
+    $statusCol = admin_pick_col($uCols, ['status', 'trang_thai', 'is_active']);
+    $dateCol   = admin_pick_col($uCols, ['created_at', 'ngay_tao']);
+    $hasStatusCol = $statusCol !== null;
+
+    $select = [
+        "`{$idCol}` AS id",
+        $nameCol ? "`{$nameCol}` AS name" : "CONCAT('User #', `{$idCol}`) AS name",
+        $emailCol ? "`{$emailCol}` AS email" : "'' AS email",
+        $roleCol ? "`{$roleCol}` AS role" : "'learner' AS role",
+        $statusCol ? "`{$statusCol}` AS raw_status" : "'active' AS raw_status",
+        $dateCol ? "`{$dateCol}` AS created_at" : "'' AS created_at",
+    ];
+    $users = $pdo->query('SELECT ' . implode(', ', $select) . " FROM `{$tblUsers}` ORDER BY `{$idCol}` ASC")->fetchAll();
+}
+
+admin_page_start('Quản lý Tài khoản & Phân quyền', 'users', $admin);
 ?>
-<section class="card"><h2><?= $editId!==null?'Sửa tài khoản':'Thêm tài khoản mẫu' ?></h2>
-<form method="post" novalidate><?= csrf_field() ?><input type="hidden" name="action" value="<?= $editId!==null?'update':'create' ?>"><input type="hidden" name="id" value="<?= $editId!==null?$editId:'' ?>">
-<div class="form-grid"><div class="field"><label for="name">Họ tên</label><input id="name" name="name" value="<?= e($form['name']) ?>" maxlength="100"><?php error_at($errors,'name') ?></div>
-<div class="field"><label for="email">Email</label><input id="email" type="text" name="email" value="<?= e($form['email']) ?>"><?php error_at($errors,'email') ?></div>
-<div class="field"><label for="password"><?= $editId!==null?'Mật khẩu mới (để trống nếu giữ nguyên)':'Mật khẩu' ?></label><input id="password" type="password" name="password" autocomplete="new-password"><p class="hint">Ít nhất 8 ký tự. Không hiển thị lại mật khẩu sau khi gửi.</p><?php error_at($errors,'password') ?></div>
-<div class="field"><label for="role">Vai trò</label><select id="role" name="role"><?php foreach(ROLES as $key=>$label): ?><option value="<?= e($key) ?>" <?= $form['role']===$key?'selected':'' ?>><?= e($label) ?></option><?php endforeach ?></select><?php error_at($errors,'role') ?></div></div>
-<div class="actions"><button class="btn" type="submit"><?= $editId!==null?'Lưu thay đổi':'Thêm tài khoản' ?></button><?php if($editId!==null): ?><a class="btn secondary" href="quan_ly_tai_khoan.php">Hủy sửa</a><?php endif ?></div></form></section>
-<section class="card"><h2>Danh sách tài khoản mẫu</h2><div class="table-wrap"><table><thead><tr><th>Họ tên</th><th>Email</th><th>Vai trò</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody><?php foreach($users as $u): ?><tr><td><?= e($u['name']) ?></td><td><?= e($u['email']) ?></td><td><?= e(ROLES[$u['role']]??'Không xác định') ?></td><td><span class="pill <?= $u['active']?'':'off' ?>"><?= $u['active']?'Hoạt động':'Đã khóa' ?></span></td><td><div class="actions"><a class="btn small secondary" href="?edit=<?= $u['id'] ?>">Sửa</a><form method="post"><?= csrf_field() ?><input type="hidden" name="action" value="toggle"><input type="hidden" name="id" value="<?= $u['id'] ?>"><button class="btn small <?= $u['active']?'danger':'secondary' ?>" type="submit"><?= $u['active']?'Khóa':'Mở khóa' ?></button></form></div></td></tr><?php endforeach ?></tbody></table></div></section>
-<?php admin_footer(); ?>
+
+<div class="card">
+    <h2>Danh sách tài khoản hệ thống</h2>
+    <p class="muted">Phân quyền chuẩn theo hằng số <code>ROLES</code> trong <code>dung_chung.php</code>: <code>learner</code> (Người học), <code>author</code> (Người biên soạn), <code>admin</code> (Quản trị viên).</p>
+
+    <?php if (empty($users)): ?>
+        <p class="muted">Chưa có dữ liệu tài khoản trong CSDL.</p>
+    <?php else: ?>
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Họ tên</th>
+                    <th>Email</th>
+                    <th>Vai trò hiện tại</th>
+                    <th>Trạng thái</th>
+                    <th>Cập nhật quyền / Khóa mở</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($users as $u):
+                    $r = strtolower(trim((string)$u['role']));
+                    if (!isset(ROLES[$r])) {
+                        $r = 'learner';
+                    }
+                    $rawSt = strtolower(trim((string)$u['raw_status']));
+                    $isLocked = in_array($rawSt, ['locked', 'blocked', 'khoa', '0', 'inactive'], true);
+                    $roleBadge = $r === 'admin' ? 'badge-role-admin' : ($r === 'author' ? 'badge-role-author' : 'badge-role-learner');
+                ?>
+                    <tr>
+                        <td>#<?= (int)$u['id'] ?></td>
+                        <td><strong><?= e((string)$u['name']) ?></strong></td>
+                        <td><?= e((string)$u['email']) ?></td>
+                        <td><span class="badge <?= $roleBadge ?>"><?= e(ROLES[$r]) ?></span></td>
+                        <td>
+                            <?php if ($isLocked): ?>
+                                <span class="badge badge-locked">Đã khóa</span>
+                            <?php else: ?>
+                                <span class="badge badge-active">Hoạt động</span>
+                            <?php endif; ?>
+                        </td>
+                        <td>
+                            <form method="post" class="inline-form">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
+                                <select name="role">
+                                    <?php foreach (ROLES as $rk => $rl): ?>
+                                        <option value="<?= e($rk) ?>" <?= $r === $rk ? 'selected' : '' ?>><?= e($rl) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <?php if ($hasStatusCol): ?>
+                                    <select name="account_status">
+                                        <option value="active" <?= !$isLocked ? 'selected' : '' ?>>Hoạt động</option>
+                                        <option value="locked" <?= $isLocked ? 'selected' : '' ?>>Khóa tài khoản</option>
+                                    </select>
+                                <?php endif; ?>
+                                <button type="submit" class="btn btn-sm">Cập nhật</button>
+                            </form>
+                        </td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    <?php endif; ?>
+</div>
+
+<?php page_end(); ?>

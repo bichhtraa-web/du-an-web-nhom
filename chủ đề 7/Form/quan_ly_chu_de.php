@@ -1,37 +1,219 @@
 <?php
+declare(strict_types=1);
+
 require_once __DIR__ . '/quan_tri_chung.php';
-$topics =& $_SESSION['demo_admin_topics'];$errors=[];$success='';$form=['name'=>'','description'=>''];$editId=null;
-if($_SERVER['REQUEST_METHOD']==='GET' && isset($_GET['edit']) && is_string($_GET['edit'])){$editId=valid_id($_GET['edit']);if($editId!==null && isset($topics[$editId]))$form=['name'=>$topics[$editId]['name'],'description'=>$topics[$editId]['description']];else $editId=null;}
-if($_SERVER['REQUEST_METHOD']==='POST'){
-    $action=posted_action();$id=valid_id(post_string('id'));
-    if(csrf_or_error($errors)){
-        if(in_array($action,['create','update'],true)){
-            $form=['name'=>post_string('name'),'description'=>post_text('description')];$editId=$action==='update'?$id:null;
-            if($action==='update' && ($id===null || !isset($topics[$id])))$errors['general']='Chủ đề không tồn tại.';
-            if(u_len($form['name'])<2 || u_len($form['name'])>100)$errors['name']='Tên chủ đề phải từ 2 đến 100 ký tự.';
-            if(u_len($form['description'])>500)$errors['description']='Mô tả tối đa 500 ký tự.';
-            foreach($topics as $tid=>$topic)if($tid!==$editId && mb_safe_lower($topic['name'])===mb_safe_lower($form['name'])){$errors['name']='Tên chủ đề đã tồn tại.';break;}
-            if(!$errors){
-                if($action==='create'){$newId=next_id($topics);$topics[$newId]=['id'=>$newId,'name'=>$form['name'],'description'=>$form['description'],'visible'=>true,'used'=>false];$success='Đã thêm chủ đề mẫu.';}
-                else {$topics[$id]['name']=$form['name'];$topics[$id]['description']=$form['description'];$success='Đã cập nhật chủ đề.';}
-                $form=['name'=>'','description'=>''];$editId=null;
-            }
-        } elseif(in_array($action,['toggle','delete'],true)){
-            if($id===null || !isset($topics[$id]))$errors['general']='Chủ đề không tồn tại.';
-            elseif($action==='toggle'){$topics[$id]['visible']=!$topics[$id]['visible'];$success='Đã cập nhật trạng thái chủ đề.';}
-            elseif(!empty($topics[$id]['used']))$errors['general']='Chủ đề đang được sử dụng, chỉ được ẩn.';
-            else {unset($topics[$id]);$success='Đã xóa chủ đề mẫu.';}
-        }else $errors['general']='Thao tác không hợp lệ.';
+$admin = require_admin();
+$pdo = admin_pdo();
+
+$tblTopics    = admin_find_table($pdo, ['topics', 'chu_de']);
+$tblSets      = admin_find_table($pdo, ['question_sets', 'bo_cau_hoi', 'bo_de', 'quizzes']);
+$tblQuestions = admin_find_table($pdo, ['questions', 'cau_hoi']);
+
+// Xử lý POST: cập nhật trạng thái bộ đề hoặc thêm chủ đề mới
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!verify_csrf()) {
+        admin_flash_set('warn', 'Phiên làm việc hết hạn (CSRF token không hợp lệ). Vui lòng thử lại.');
+        header('Location: quan_ly_chu_de.php');
+        exit;
+    }
+
+    $action = (string)($_POST['action'] ?? '');
+
+    if ($action === 'set_status' && $tblSets !== null) {
+        $setId = (int)($_POST['set_id'] ?? 0);
+        $newStatus = (string)($_POST['status'] ?? '');
+        $allowed = ['draft', 'published', 'closed'];
+        $setCols = admin_table_columns($pdo, $tblSets);
+        $idCol = admin_pick_col($setCols, ['id', 'ma_bo_de', 'set_id']) ?? 'id';
+        $statusCol = admin_pick_col($setCols, ['status', 'trang_thai']);
+
+        if ($setId > 0 && $statusCol !== null && in_array($newStatus, $allowed, true)) {
+            $stmt = $pdo->prepare("UPDATE `{$tblSets}` SET `{$statusCol}` = :st WHERE `{$idCol}` = :id");
+            $stmt->execute([':st' => $newStatus, ':id' => $setId]);
+            admin_flash_set('ok', "Đã cập nhật trạng thái bộ đề #{$setId} sang [{$newStatus}].");
+        } else {
+            admin_flash_set('warn', 'Không thể cập nhật trạng thái (thiếu cột trạng thái hoặc dữ liệu không hợp lệ).');
+        }
+        header('Location: quan_ly_chu_de.php');
+        exit;
+    }
+
+    if ($action === 'add_topic' && $tblTopics !== null) {
+        $topicName = norm_line((string)($_POST['topic_name'] ?? ''));
+        $tCols = admin_table_columns($pdo, $tblTopics);
+        $nameCol = admin_pick_col($tCols, ['name', 'ten_chu_de', 'title', 'chu_de']);
+        if ($topicName !== '' && $nameCol !== null) {
+            $stmt = $pdo->prepare("INSERT INTO `{$tblTopics}` (`{$nameCol}`) VALUES (:name)");
+            $stmt->execute([':name' => $topicName]);
+            admin_flash_set('ok', 'Đã thêm chủ đề mới: ' . $topicName);
+        } else {
+            admin_flash_set('warn', 'Tên chủ đề không được để trống.');
+        }
+        header('Location: quan_ly_chu_de.php');
+        exit;
     }
 }
-function mb_safe_lower(string $v): string {return function_exists('mb_strtolower')?mb_strtolower($v,'UTF-8'):strtolower($v);}
-admin_header('Quản lý chủ đề','quan_ly_chu_de.php');
-if(isset($errors['general']))echo '<div class="alert" role="alert">'.e($errors['general']).'</div>';
-if($success!=='')echo '<div class="alert success">'.e($success).'</div>';
+
+// Lọc danh sách bộ đề
+$filterTopic  = trim((string)($_GET['topic'] ?? ''));
+$filterStatus = trim((string)($_GET['status'] ?? ''));
+
+$topicList = TOPICS;
+if ($tblTopics !== null) {
+    $tCols = admin_table_columns($pdo, $tblTopics);
+    $nameCol = admin_pick_col($tCols, ['name', 'ten_chu_de', 'title', 'chu_de']);
+    if ($nameCol !== null) {
+        $dbTopics = $pdo->query("SELECT DISTINCT `{$nameCol}` FROM `{$tblTopics}` ORDER BY `{$nameCol}` ASC")->fetchAll(PDO::FETCH_COLUMN);
+        if (!empty($dbTopics)) {
+            $topicList = $dbTopics;
+        }
+    }
+}
+
+$sets = [];
+if ($tblSets !== null) {
+    $setCols   = admin_table_columns($pdo, $tblSets);
+    $idCol     = admin_pick_col($setCols, ['id', 'ma_bo_de', 'set_id']) ?? 'id';
+    $titleCol  = admin_pick_col($setCols, ['title', 'ten_bo_de', 'ten_bo_cau_hoi', 'name']);
+    $topicCol  = admin_pick_col($setCols, ['topic', 'chu_de', 'ten_chu_de', 'topic_id']);
+    $levelCol  = admin_pick_col($setCols, ['level', 'cap_hoc', 'grade']);
+    $lessonCol = admin_pick_col($setCols, ['lesson', 'bai_hoc', 'bai_nho']);
+    $statusCol = admin_pick_col($setCols, ['status', 'trang_thai']);
+
+    $qCountExpr = '0 AS q_count';
+    if ($tblQuestions !== null) {
+        $qCols = admin_table_columns($pdo, $tblQuestions);
+        $qFk = admin_pick_col($qCols, ['set_id', 'question_set_id', 'bo_cau_hoi_id', 'bo_de_id', 'ma_bo_de']);
+        if ($qFk !== null) {
+            $qCountExpr = "(SELECT COUNT(*) FROM `{$tblQuestions}` q WHERE q.`{$qFk}` = s.`{$idCol}`) AS q_count";
+        }
+    }
+
+    $select = [
+        "s.`{$idCol}` AS id",
+        $titleCol ? "s.`{$titleCol}` AS title" : "CONCAT('Bộ đề #', s.`{$idCol}`) AS title",
+        $topicCol ? "s.`{$topicCol}` AS topic" : "'' AS topic",
+        $levelCol ? "s.`{$levelCol}` AS level" : "'' AS level",
+        $lessonCol ? "s.`{$lessonCol}` AS lesson" : "'' AS lesson",
+        $statusCol ? "s.`{$statusCol}` AS status" : "'draft' AS status",
+        $qCountExpr,
+    ];
+
+    $where = [];
+    $params = [];
+    if ($filterTopic !== '' && $topicCol !== null) {
+        $where[] = "s.`{$topicCol}` = :topic";
+        $params[':topic'] = $filterTopic;
+    }
+    if ($filterStatus !== '' && $statusCol !== null) {
+        $where[] = "s.`{$statusCol}` = :status";
+        $params[':status'] = $filterStatus;
+    }
+
+    $sql = 'SELECT ' . implode(', ', $select) . " FROM `{$tblSets}` s";
+    if (!empty($where)) {
+        $sql .= ' WHERE ' . implode(' AND ', $where);
+    }
+    $sql .= " ORDER BY s.`{$idCol}` DESC";
+
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    $sets = $stmt->fetchAll();
+}
+
+admin_page_start('Quản lý Chủ đề & Bộ đề', 'topics', $admin);
 ?>
-<section class="card"><h2><?= $editId!==null?'Sửa chủ đề':'Thêm chủ đề' ?></h2><form method="post" novalidate><?= csrf_field() ?><input type="hidden" name="action" value="<?= $editId!==null?'update':'create' ?>"><input type="hidden" name="id" value="<?= $editId??'' ?>">
-<div class="field"><label for="name">Tên chủ đề</label><input id="name" name="name" value="<?= e($form['name']) ?>"><?php error_at($errors,'name') ?></div>
-<div class="field"><label for="description">Mô tả</label><textarea id="description" name="description"><?= e($form['description']) ?></textarea><?php error_at($errors,'description') ?></div>
-<div class="actions"><button class="btn" type="submit"><?= $editId!==null?'Lưu thay đổi':'Thêm chủ đề' ?></button><?php if($editId!==null): ?><a class="btn secondary" href="quan_ly_chu_de.php">Hủy sửa</a><?php endif ?></div></form></section>
-<section class="card"><h2>Danh sách chủ đề</h2><div class="table-wrap"><table><thead><tr><th>Tên chủ đề</th><th>Mô tả</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody><?php foreach($topics as $t): ?><tr><td><?= e($t['name']) ?></td><td><?= e($t['description']) ?></td><td><span class="pill <?= $t['visible']?'':'off' ?>"><?= $t['visible']?'Hiển thị':'Đang ẩn' ?></span></td><td><div class="actions"><a class="btn small secondary" href="?edit=<?= $t['id'] ?>">Sửa</a><form method="post"><?= csrf_field() ?><input type="hidden" name="action" value="toggle"><input type="hidden" name="id" value="<?= $t['id'] ?>"><button class="btn small secondary" type="submit"><?= $t['visible']?'Ẩn':'Hiện' ?></button></form><form method="post" onsubmit="return confirm('Xóa chủ đề mẫu này?')"><?= csrf_field() ?><input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="<?= $t['id'] ?>"><button class="btn small danger" type="submit">Xóa</button></form></div></td></tr><?php endforeach ?></tbody></table></div><p class="hint">Dữ liệu Session chưa liên kết bộ câu hỏi thực tế. Khi tích hợp CSDL phải kiểm tra quan hệ trước khi xóa.</p></section>
-<?php admin_footer(); ?>
+
+<div class="card">
+    <h2>Danh mục Chủ đề hệ thống</h2>
+    <p class="muted">Danh sách chủ đề chuẩn dùng chung với trang lọc của Người học và trang soạn của Người biên soạn.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+        <?php foreach ($topicList as $tp): ?>
+            <span class="badge badge-role-learner"><?= e((string)$tp) ?></span>
+        <?php endforeach; ?>
+    </div>
+
+    <?php if ($tblTopics !== null): ?>
+        <form method="post" class="inline-form">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="add_topic">
+            <input type="text" name="topic_name" placeholder="Nhập tên chủ đề mới..." required>
+            <button type="submit" class="btn btn-sm">+ Thêm chủ đề</button>
+        </form>
+    <?php endif; ?>
+</div>
+
+<div class="card">
+    <h2>Điều phối trạng thái xuất bản & đóng bộ đề</h2>
+    <form method="get" class="row" style="margin-bottom:12px;">
+        <div class="group">
+            <label class="lbl">Lọc theo chủ đề</label>
+            <select name="topic">
+                <option value="">-- Tất cả chủ đề --</option>
+                <?php foreach ($topicList as $tp): ?>
+                    <option value="<?= e((string)$tp) ?>" <?= $filterTopic === (string)$tp ? 'selected' : '' ?>><?= e((string)$tp) ?></option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+        <div class="group">
+            <label class="lbl">Lọc theo trạng thái</label>
+            <select name="status">
+                <option value="">-- Tất cả trạng thái --</option>
+                <option value="published" <?= $filterStatus === 'published' ? 'selected' : '' ?>>Đã xuất bản (published)</option>
+                <option value="draft" <?= $filterStatus === 'draft' ? 'selected' : '' ?>>Bản nháp (draft)</option>
+                <option value="closed" <?= $filterStatus === 'closed' ? 'selected' : '' ?>>Đã đóng (closed)</option>
+            </select>
+        </div>
+        <div class="group" style="display:flex;align-items:flex-end;gap:8px;">
+            <button type="submit" class="btn">Lọc</button>
+            <a class="btn btn-secondary" href="quan_ly_chu_de.php">Đặt lại</a>
+        </div>
+    </form>
+
+    <?php if (empty($sets)): ?>
+        <p class="muted">Không có bộ đề phù hợp bộ lọc.</p>
+    <?php else: ?>
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Tên bộ đề</th>
+                    <th>Chủ đề / Cấp / Bài</th>
+                    <th>Số câu</th>
+                    <th>Trạng thái</th>
+                    <th>Điều phối</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($sets as $s): ?>
+                    <tr>
+                        <td>#<?= (int)$s['id'] ?></td>
+                        <td><strong><?= e((string)$s['title']) ?></strong></td>
+                        <td>
+                            <?= e((string)$s['topic']) ?>
+                            <?php if ($s['level'] !== ''): ?> · <span class="muted"><?= e((string)$s['level']) ?></span><?php endif; ?>
+                            <?php if ($s['lesson'] !== ''): ?> · <span class="muted"><?= e((string)$s['lesson']) ?></span><?php endif; ?>
+                        </td>
+                        <td><?= (int)$s['q_count'] ?> câu</td>
+                        <td><?= admin_status_badge((string)$s['status']) ?></td>
+                        <td>
+                            <form method="post" class="inline-form">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="set_status">
+                                <input type="hidden" name="set_id" value="<?= (int)$s['id'] ?>">
+                                <select name="status">
+                                    <option value="draft" <?= $s['status'] === 'draft' ? 'selected' : '' ?>>Bản nháp</option>
+                                    <option value="published" <?= $s['status'] === 'published' ? 'selected' : '' ?>>Xuất bản</option>
+                                    <option value="closed" <?= $s['status'] === 'closed' ? 'selected' : '' ?>>Đóng bộ đề</option>
+                                </select>
+                                <button type="submit" class="btn btn-sm">Lưu</button>
+                            </form>
+                        </td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    <?php endif; ?>
+</div>
+
+<?php page_end(); ?>
